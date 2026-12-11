@@ -373,7 +373,7 @@ function gunMuzzle(g){const y=deckY(g.x),a=-.22;return s2w(g.x+Math.cos(a)*24,y-
 const BRK=[[60,-760],[54,-260],[68,-170],[50,-120],[66,-78],[52,-40],[70,-6],[58,40],[60,160]];
 function clipSide(left){ctx.beginPath();ctx.moveTo(BRK[0][0],BRK[0][1]);BRK.forEach(p=>ctx.lineTo(p[0],p[1]));const X=left?-1200:1200;ctx.lineTo(X,160);ctx.lineTo(X,-760);ctx.closePath();ctx.clip()}
 function drawShip(){
-  const base=()=>{ctx.translate(ship.x,ship.y);ctx.rotate(ship.rot);ctx.scale(SC,SC)};
+  const base=()=>{ctx.translate(Number.isFinite(ship.x)?ship.x:SHIPX,Number.isFinite(ship.y)?ship.y:WL0);ctx.rotate(Number.isFinite(ship.rot)?ship.rot:0);ctx.scale(SC,SC)};
   if(PHY.brk<.003){ctx.save();base();drawShipLocal();ctx.restore();return}
   const b=PHY.brk;
   ctx.save();base();ctx.translate(60,-40);ctx.rotate(-b*.3);ctx.translate(-60,40-b*6);clipSide(true);drawShipLocal();ctx.restore();
@@ -667,7 +667,7 @@ bus.on((e,x)=>{
   else if(e==='reversal'){if(x.dir>0){[0,1,2].forEach((g,k)=>fireGun(g,k*120));CREW.forEach(c=>{if(c.role==='def'){c.act='cheer';c.t=1}})}else strike(true)}
   else if(e==='win'){PHY.force=4;[0,1,2].forEach((g,k)=>{fireGun(g,k*160);fireGun(g,900+k*160)});for(let k=0;k<4;k++)setTimeout(broadside,200+k*250);CREW.forEach(c=>c.cheer=true)}
   else if(e==='loss'){strike(true);lossSink=0;PHY.lossT=0;PHY.cracked=false}
-  else if(e==='reset'){V.dmgT=0;lossSink=0;PHY.lossT=-1;PHY.snapT=0;PHY.healing=true;setTimeout(()=>PHY.healing=false,4000);PHY.wounds.forEach(w=>w.healing=true);PHY.kHurt=0;CREW.forEach(c=>c.cheer=false);RAILBREAK.forEach(r=>r.d=Math.min(r.d,.6))}
+  else if(e==='reset'){V.dmgT=0;lossSink=0;PHY.lossT=-1;PHY.snapT=0;PHY.sink=0;PHY.seqSink=0;PHY.seqSinkT=0;PHY.shift=0;PHY.list=0;PHY.jolt=0;PHY.healing=true;setTimeout(()=>PHY.healing=false,4000);PHY.wounds.forEach(w=>w.healing=true);PHY.kHurt=0;CREW.forEach(c=>c.cheer=false);RAILBREAK.forEach(r=>r.d=Math.min(r.d,.6))}
   else if(e==='state'&&x.to==='KRAKEN2'&&!RM){bolt=mkBolt(true)}
 });
 /* incoming observations briefly swell the sea so the scene visibly breathes with live data */
@@ -762,7 +762,18 @@ function update(dt){
   const tSink=Math.pow(PHY.kp,1.4)*38-PHY.pp*6+PHY.jolt*14+PHY.seqSink;PHY.sink+=(tSink-PHY.sink)*ex(2);
   const tList=PHY.kp*.15+PHY.jolt*.07+PHY.brk*.1-PHY.pp*.015;PHY.list+=(tList-PHY.list)*ex(2.2);
   const tShift=PHY.kp*70-PHY.pp*30;PHY.shift+=(tShift-PHY.shift)*ex(.8);
+  // ---- defensive invariants: a bad tick, dt spike, or z edge case must never NaN the ship ----
+  for(const k of['adv','kp','pp','jolt','sink','seqSink','shift','list'])if(!Number.isFinite(PHY[k]))PHY[k]=0;
+  if(!Number.isFinite(V.rough))V.rough=.6;
+  if(!Number.isFinite(surge))surge=0;
+  // clamp the waterline so the hull bobs with waves but never sinks off-canvas during
+  // active play (the defeat sequence — PHY.lossT>=0 — keeps its deeper, intentional sink)
+  const sinkMax=(PHY.lossT>=0)?130:42;
+  PHY.sink=clamp(PHY.sink,-32,sinkMax);PHY.shift=clamp(PHY.shift,-130,130);PHY.list=clamp(PHY.list,-.5,.5);
   ship.x=SHIPX+PHY.shift;ship.y=WL0+6+PHY.sink+Math.sin(time*.9)*2.6*V.rough;ship.rot=PHY.list+Math.sin(time*.6)*.016*V.rough+Math.sin(time*1.3)*.005;
+  if(!Number.isFinite(ship.x))ship.x=SHIPX;
+  if(!Number.isFinite(ship.y))ship.y=WL0;
+  if(!Number.isFinite(ship.rot))ship.rot=0;
   head.y=lerp(720,500,clamp(V.k,0,1))+PHY.pp*70+PHY.kJolt*36+Math.sin(time*.5)*8+(lossSink>0?lossSink*240:0);head.x=1390-PHY.kp*50+PHY.pp*30+Math.sin(time*.3)*10;head.rot=-.1+Math.sin(time*.4)*.03+PHY.kJolt*.06;
   updateTentacles(dt);updateChunks(dt);updateCrew(dt);
   DECKGUNS.forEach(g=>{g.rec=Math.max(0,g.rec-dt*3);g.fl=Math.max(0,g.fl-dt*4)});PORTS.forEach(p=>p.fl=Math.max(0,p.fl-dt*3));
@@ -848,6 +859,8 @@ BP.scene={
   fps:()=>fps.val,quality:()=>Q.lvl,
   setQuality(n){Q.name=n;if(n!=='auto')Q.lvl={low:0,medium:1,high:2}[n];resize()},
   setVisible(v){visible=v;if(v)requestAnimationFrame(()=>resize())},
+  _ship(){return{x:ship.x,y:ship.y,rot:ship.rot,sink:PHY.sink,seqSink:PHY.seqSink,shift:PHY.shift,list:PHY.list,adv:PHY.adv,kp:PHY.kp,pp:PHY.pp,surge:surge,rough:V.rough,state:B.state,z:B.z,sig60:B.sig60}},
+  _hullPx(){try{const x=Math.round(DPR*S*ship.x+DPR*(W/2-CX*S)),y=Math.round(DPR*S*(ship.y+14)+DPR*(H/2-CY*S));if(x<0||y<0||x+8>cv.width||y+8>cv.height)return{nonBg:0,clip:1};const d=ctx.getImageData(x,y,8,8).data;let n=0;for(let i=3;i<d.length;i+=4)if(d[i]>40)n++;return{nonBg:n}}catch(e){return{nonBg:0,err:1}}},
   activity(){const s=B.state;return{
     pearl:{CALM:'Crew readies the cannons',EVEN:'Swords drawn, guns run out',PEARL:'Cannons firing on the beast',PEARL2:'Coordinated volleys drive it back',KRAKEN:'Cutting at the arms on deck',KRAKEN2:'Desperate defence of the hull',RECKON:'Holding fire for the verdict',WIN:'Swords raised in victory',LOSS:'Crew regroups at the stern',SILENT:'Watching dark water'}[s],
     kraken:{CALM:'Arms stirring below',EVEN:'Arms circling the hull',PEARL:'Recoiling from cannon fire',PEARL2:'Retreating to the deep',KRAKEN:'Wrapping the hull',KRAKEN2:'Crushing the Pearl',RECKON:'Coiled and waiting',WIN:'Sinking beneath the waves',LOSS:'Final strike, then the deep',SILENT:'Lost in the fog'}[s]}}
